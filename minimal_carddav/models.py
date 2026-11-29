@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 
 from django.db import models
@@ -16,7 +17,6 @@ class Contact(models.Model):
     phone_mobile = models.CharField(max_length=50, blank=True)  # carrier number
     email = models.EmailField(blank=True)
 
-    revision = models.PositiveBigIntegerField(default=1)
     updated_at = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
@@ -24,15 +24,13 @@ class Contact(models.Model):
         # have no source_id, so they get a random but permanent UID.
         if not self.uid:
             self.uid = uuid.uuid4().hex
-        # Every change of an existing contact gets a new revision (= ETag),
-        # no matter whether it comes from upsert_contact, the admin or a shell.
-        if self.pk:
-            self.revision += 1
         super().save(*args, **kwargs)
 
     @property
     def etag(self):
-        return f'"{self.revision}"'
+        # Content-based: changes whenever the vCard changes (incl. REV), so a
+        # contact that is deleted and re-created never reuses an old ETag.
+        return '"%s"' % hashlib.sha256(self.to_vcf().encode()).hexdigest()[:32]
 
     def to_vcf(self):
         lines = [

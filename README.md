@@ -13,7 +13,7 @@ A minimal, read-only CardDAV server implemented as a reusable Django app. Design
 - Supports persons (with structured name + title) and function phones (free-form name)
 - Two phone numbers per contact: internal short dial + mobile (important for caller ID)
 - Upsert/delete API for integration into existing Django projects
-- Admin interface with automatic revision tracking
+- Admin interface; every change is picked up by clients automatically (content-based ETags)
 - Change detection via `getctag` — clients only download the address book when something changed
 - HTTP Basic Auth
 
@@ -127,7 +127,7 @@ upsert_contact(
 )
 ```
 
-`upsert_contact` is fully idempotent — call it as often as you like. It only increments the revision (and triggers a client sync) when data actually changed.
+`upsert_contact` is fully idempotent — call it as often as you like. It only saves (and triggers a client sync) when data actually changed.
 
 ### Deleting contacts
 

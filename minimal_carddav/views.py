@@ -15,8 +15,8 @@ def well_known(request):
 def ctag():
     # Changes whenever a contact is added, changed or deleted, so clients
     # only download the address book when something actually changed.
-    state = Contact.objects.order_by("uid").values_list("uid", "revision")
-    return hashlib.sha256(repr(list(state)).encode()).hexdigest()
+    state = "".join(c.uid + c.etag for c in Contact.objects.order_by("uid"))
+    return hashlib.sha256(state.encode()).hexdigest()
 
 
 @csrf_exempt

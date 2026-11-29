@@ -133,9 +133,9 @@ class ModelAndServiceTests(TestCase):
         c1 = upsert_contact("p", display_name="A")
         c2 = upsert_contact("p", display_name="A")
         self.assertEqual(c1.pk, c2.pk)
-        self.assertEqual(c2.revision, 1)
+        self.assertEqual((c2.etag, c2.updated_at), (c1.etag, c1.updated_at))
         c3 = upsert_contact("p", display_name="B")
-        self.assertEqual(c3.revision, 2)
+        self.assertNotEqual(c3.etag, c1.etag)
 
     def test_delete_removes_contact(self):
         upsert_contact("p", display_name="A")
@@ -143,12 +143,24 @@ class ModelAndServiceTests(TestCase):
         self.assertFalse(Contact.objects.exists())
         self.assertFalse(delete_contact("p"))
 
-    def test_revision_bumped_on_any_save(self):
+    def test_etag_changes_on_any_save(self):
         c = Contact.objects.create(display_name="A")
-        self.assertEqual(c.revision, 1)
+        old = c.etag
         c.display_name = "B"
         c.save()
-        self.assertEqual(c.revision, 2)
+        self.assertNotEqual(c.etag, old)
+
+    def test_recreated_contact_gets_new_etag_and_ctag(self):
+        """Delete + re-create with the same source_id between two client syncs
+        must not reuse the old ETag/ctag, otherwise clients keep stale data."""
+        from .views import ctag
+        old = upsert_contact("emp_7", display_name="Max", phone_mobile="+49 111")
+        old_etag, old_ctag = old.etag, ctag()
+        delete_contact("emp_7")
+        new = upsert_contact("emp_7", display_name="Max", phone_mobile="+49 999")
+        self.assertEqual(new.uid, old.uid)
+        self.assertNotEqual(new.etag, old_etag)
+        self.assertNotEqual(ctag(), old_ctag)
 
 
 class CtagTests(TestCase):
@@ -200,6 +212,8 @@ class AdminTests(TestCase):
         self.assertEqual(Contact.objects.count(), 2)
         self.assertEqual(len(set(Contact.objects.values_list("uid", flat=True))), 2)
         c = Contact.objects.get(display_name="First")
+        old_etag = c.etag
         self.client.post(f"/admin/minimal_carddav/contact/{c.pk}/change/", {"display_name": "Renamed"})
         c.refresh_from_db()
-        self.assertEqual((c.display_name, c.revision), ("Renamed", 2))
+        self.assertEqual(c.display_name, "Renamed")
+        self.assertNotEqual(c.etag, old_etag)
