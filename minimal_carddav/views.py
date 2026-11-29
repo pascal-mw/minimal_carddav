@@ -1,8 +1,22 @@
-from django.http import HttpResponse, HttpResponseRedirect
+import hashlib
+
+from django.http import HttpResponse, HttpResponsePermanentRedirect
 from django.views.decorators.csrf import csrf_exempt
 from .models import Contact
 from django.utils.html import escape
 from .auth import basic_auth_required
+
+
+def well_known(request):
+    # RFC 6764 service discovery; authentication happens at the target.
+    return HttpResponsePermanentRedirect("/carddav/")
+
+
+def ctag():
+    # Changes whenever a contact is added, changed or deleted, so clients
+    # only download the address book when something actually changed.
+    state = Contact.objects.order_by("uid").values_list("uid", "revision")
+    return hashlib.sha256(repr(list(state)).encode()).hexdigest()
 
 
 @csrf_exempt
@@ -68,9 +82,10 @@ def addressbook(request):
     depth = request.META.get("HTTP_DEPTH", "0")
 
     if request.method == "PROPFIND" and depth == "0":
-        xml = """<?xml version="1.0" encoding="utf-8"?>
+        xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <d:multistatus xmlns:d="DAV:"
-               xmlns:card="urn:ietf:params:xml:ns:carddav">
+               xmlns:card="urn:ietf:params:xml:ns:carddav"
+               xmlns:cs="http://calendarserver.org/ns/">
   <d:response>
     <d:href>/carddav/addressbook/</d:href>
     <d:propstat>
@@ -80,7 +95,7 @@ def addressbook(request):
           <card:addressbook/>
         </d:resourcetype>
         <d:displayname>Contacts</d:displayname>
-        <d:sync-token>1</d:sync-token>
+        <cs:getctag>{ctag()}</cs:getctag>
       </d:prop>
       <d:status>HTTP/1.1 200 OK</d:status>
     </d:propstat>
@@ -89,10 +104,8 @@ def addressbook(request):
         return HttpResponse(xml, content_type="application/xml; charset=utf-8", status=207)
 
     # REPORT oder PROPFIND Depth:1 → Kontakte mit vCard-Daten inline
-    contacts = Contact.objects.filter(is_deleted=False)
-    items = ""
-    for c in contacts:
-        items += f"""
+    contacts = Contact.objects.all()
+    items = "".join(f"""
   <d:response>
     <d:href>/carddav/contact/{c.uid}.vcf</d:href>
     <d:propstat>
@@ -103,7 +116,7 @@ def addressbook(request):
       </d:prop>
       <d:status>HTTP/1.1 200 OK</d:status>
     </d:propstat>
-  </d:response>"""
+  </d:response>""" for c in contacts)
 
     xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <d:multistatus xmlns:d="DAV:"
@@ -131,7 +144,7 @@ def contact_vcf(request, uid):
     if request.method != "GET":
         return HttpResponse(status=405)
     try:
-        c = Contact.objects.get(uid=uid, is_deleted=False)
+        c = Contact.objects.get(uid=uid)
     except Contact.DoesNotExist:
         return HttpResponse(status=404)
 

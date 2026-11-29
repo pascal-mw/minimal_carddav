@@ -14,6 +14,7 @@ A minimal, read-only CardDAV server implemented as a reusable Django app. Design
 - Two phone numbers per contact: internal short dial + mobile (important for caller ID)
 - Upsert/delete API for integration into existing Django projects
 - Admin interface with automatic revision tracking
+- Change detection via `getctag` — clients only download the address book when something changed
 - HTTP Basic Auth
 
 ---
@@ -84,14 +85,6 @@ You can require a different permission via `settings.py`:
 MINIMAL_CARDDAV_PERMISSION = "myapp.can_sync_phonebook"
 ```
 
-> **Upgrading:** Earlier versions required `minimal_carddav.middleware.DjangoBasicAuthMiddleware`
-> in `MIDDLEWARE`, which put Basic Auth in front of the *entire* project. Authentication is now
-> done by the CardDAV views themselves; the middleware is a deprecated no-op — remove it.
-> The app now ships its own initial migration `0001_initial.py`. If you generated one yourself
-> with `makemigrations`, it has the same name and is already marked as applied — simply let the
-> shipped file replace yours. If you have any further self-generated migrations in
-> `minimal_carddav/migrations/`, remove them and run `python manage.py migrate minimal_carddav`.
-
 ---
 
 ## Usage
@@ -142,7 +135,7 @@ upsert_contact(
 delete_contact("person_42")
 ```
 
-The contact is soft-deleted (`is_deleted=True`). Clients will drop it on their next sync. Hard deletion happens automatically after a long-enough period of time (all clients need to have synced once) if you run a cleanup command (see below).
+The contact is deleted. Clients drop it on their next sync because it is no longer listed in the address book.
 
 ### Important: `source_id` must be stable
 
@@ -173,20 +166,14 @@ upsert_contact(
 
 ---
 
-## Cleanup deleted contacts
-
-Soft-deleted contacts stay in the database so clients that were offline can still sync the deletion. After a while they can be removed.
-
----
-
 ## Endpoints
 
 | Method | URL | Description |
 |--------|-----|-------------|
-| `GET/PROPFIND` | `/.well-known/carddav` | Redirects to `/carddav/` |
+| `GET/PROPFIND` | `/.well-known/carddav` | Permanent redirect to `/carddav/` (no auth needed) |
 | `PROPFIND` | `/carddav/` | DAV root, returns current-user-principal |
 | `PROPFIND` | `/carddav/principals/users/1/` | Principal, returns addressbook-home-set |
-| `PROPFIND/REPORT` | `/carddav/addressbook/` | Addressbook with all contacts |
+| `PROPFIND/REPORT` | `/carddav/addressbook/` | Depth 0: addressbook with `getctag`; Depth 1 / REPORT: all contacts incl. vCard data |
 | `GET` | `/carddav/contact/<uid>.vcf` | Single vCard |
 
 ---
@@ -227,13 +214,30 @@ DAVx⁵ is the standard CardDAV client for Android and available on [F-Droid](ht
 
 ## Security notes
 
-- All CardDAV endpoints (including `/.well-known/carddav`) require HTTP Basic Auth **and** the
-  permission `minimal_carddav.view_contact`; the rest of your project is not affected
+- All CardDAV endpoints require HTTP Basic Auth **and** the permission
+  `minimal_carddav.view_contact`; the rest of your project is not affected.
+  `/.well-known/carddav` is only a redirect and reveals nothing
 - Use HTTPS in production — Basic Auth over plain HTTP sends credentials in base64 (not encrypted)
 - Use a dedicated low-privilege account for devices, never a superuser
 - Clients are read-only by design: PUT, DELETE, and MKCOL are not implemented
 - All vCard values are escaped (RFC 6350), so data from imports cannot inject extra vCard
   properties such as additional phone numbers or URLs
+
+---
+
+## Deployment
+
+The app deliberately leaves transport security and brute-force protection to the layers
+that are made for it:
+
+- **HTTPS:** terminate TLS at your web server / reverse proxy and set
+  `SECURE_SSL_REDIRECT = True` and `SECURE_HSTS_SECONDS` in Django. Behind a proxy also set
+  `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`.
+- **Brute-force protection:** rate-limit `/carddav/` in the proxy (e.g. nginx `limit_req`,
+  fail2ban on 401 responses) or install [django-axes](https://github.com/jazzband/django-axes) —
+  the app passes the request to `authenticate()`, so axes works out of the box.
+- **Logging:** failed logins (401/403) are logged by Django's `django.request` logger; your
+  web server's access log records the Basic Auth user.
 
 ---
 
@@ -260,14 +264,17 @@ with open("contacts.csv") as f:
 
 **Sync from your existing Django model:**
 ```python
-from minimal_carddav.services import upsert_contact, delete_contact
+from minimal_carddav.models import Contact
+from minimal_carddav.services import upsert_contact
+from minimal_carddav.utils import make_uid
 from myapp.models import Employee
 
 def sync_to_carddav():
     active_ids = set()
     for emp in Employee.objects.filter(active=True):
+        source_id = f"employee_{emp.pk}"
         upsert_contact(
-            source_id=f"employee_{emp.pk}",
+            source_id=source_id,
             display_name=emp.full_name,
             last_name=emp.last_name,
             first_name=emp.first_name,
@@ -276,11 +283,12 @@ def sync_to_carddav():
             phone_mobile=emp.mobile,
             email=emp.email,
         )
-        active_ids.add(emp.pk)
+        active_ids.add(make_uid(source_id))
 
-    # delete contacts for deactivated employees
-    for emp in Employee.objects.filter(active=False):
-        delete_contact(f"employee_{emp.pk}")
+    # delete everything that is no longer active — including employees that
+    # were removed from the database entirely. Assumes this sync is the only
+    # source of contacts (contacts created in the admin would be deleted too).
+    Contact.objects.exclude(uid__in=active_ids).delete()
 ```
 
 ---

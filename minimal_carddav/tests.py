@@ -31,10 +31,16 @@ class AuthTests(TestCase):
         return self.client.generic("PROPFIND", path, **extra)
 
     def test_carddav_requires_credentials(self):
-        for path in ("/carddav/", "/.well-known/carddav", "/carddav/addressbook/"):
+        for path in ("/carddav/", "/carddav/addressbook/"):
             resp = self.propfind(path)
             self.assertEqual(resp.status_code, 401, path)
             self.assertIn("Basic", resp["WWW-Authenticate"])
+
+    def test_well_known_redirects(self):
+        for method in ("GET", "PROPFIND"):
+            resp = self.client.generic(method, "/.well-known/carddav")
+            self.assertEqual(resp.status_code, 301, method)
+            self.assertEqual(resp["Location"], "/carddav/")
 
     def test_wrong_password(self):
         self.assertEqual(self.propfind("/carddav/", **basic("reader", "wrong")).status_code, 401)
@@ -131,13 +137,55 @@ class ModelAndServiceTests(TestCase):
         c3 = upsert_contact("p", display_name="B")
         self.assertEqual(c3.revision, 2)
 
-    def test_delete_and_restore(self):
+    def test_delete_removes_contact(self):
         upsert_contact("p", display_name="A")
         self.assertTrue(delete_contact("p"))
-        self.assertTrue(Contact.objects.get().is_deleted)
-        self.assertFalse(delete_contact("unknown"))
-        c = upsert_contact("p", display_name="A")
-        self.assertFalse(c.is_deleted)
+        self.assertFalse(Contact.objects.exists())
+        self.assertFalse(delete_contact("p"))
+
+    def test_revision_bumped_on_any_save(self):
+        c = Contact.objects.create(display_name="A")
+        self.assertEqual(c.revision, 1)
+        c.display_name = "B"
+        c.save()
+        self.assertEqual(c.revision, 2)
+
+
+class CtagTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        User.objects.create_superuser("admin", password="pw")
+
+    def get_ctag(self):
+        resp = self.client.generic("PROPFIND", "/carddav/addressbook/", HTTP_DEPTH="0", **basic("admin", "pw"))
+        self.assertEqual(resp.status_code, 207)
+        body = resp.content.decode()
+        self.assertNotIn("sync-token", body)
+        return body.split("<cs:getctag>")[1].split("</cs:getctag>")[0]
+
+    def test_ctag_changes_on_add_change_delete_only(self):
+        empty = self.get_ctag()
+        upsert_contact("a", display_name="A")
+        added = self.get_ctag()
+        self.assertNotEqual(added, empty)
+        upsert_contact("a", display_name="A")  # no change
+        self.assertEqual(self.get_ctag(), added)
+        upsert_contact("a", display_name="A2")
+        changed = self.get_ctag()
+        self.assertNotEqual(changed, added)
+        delete_contact("a")
+        self.assertEqual(self.get_ctag(), empty)
+
+    def test_deleted_contact_not_listed(self):
+        keep = upsert_contact("keep", display_name="Keep")
+        gone = upsert_contact("gone", display_name="Gone")
+        delete_contact("gone")
+        resp = self.client.generic("PROPFIND", "/carddav/addressbook/", HTTP_DEPTH="1", **basic("admin", "pw"))
+        body = resp.content.decode()
+        self.assertIn(keep.uid, body)
+        self.assertNotIn(gone.uid, body)
+        resp = self.client.get(f"/carddav/contact/{gone.uid}.vcf", **basic("admin", "pw"))
+        self.assertEqual(resp.status_code, 404)
 
 
 class AdminTests(TestCase):
@@ -146,8 +194,12 @@ class AdminTests(TestCase):
         self.client.force_login(admin)
         for name in ("First", "Second"):
             resp = self.client.post("/admin/minimal_carddav/contact/add/", {
-                "display_name": name, "revision": 1,
+                "display_name": name,
             })
             self.assertEqual(resp.status_code, 302, resp.content[:500])
         self.assertEqual(Contact.objects.count(), 2)
         self.assertEqual(len(set(Contact.objects.values_list("uid", flat=True))), 2)
+        c = Contact.objects.get(display_name="First")
+        self.client.post(f"/admin/minimal_carddav/contact/{c.pk}/change/", {"display_name": "Renamed"})
+        c.refresh_from_db()
+        self.assertEqual((c.display_name, c.revision), ("Renamed", 2))

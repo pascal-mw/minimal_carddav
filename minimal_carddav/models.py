@@ -1,7 +1,6 @@
 import uuid
 
 from django.db import models
-from django.utils import timezone
 
 from .utils import escape_text, fold_line, strip_control
 
@@ -17,7 +16,6 @@ class Contact(models.Model):
     phone_mobile = models.CharField(max_length=50, blank=True)  # carrier number
     email = models.EmailField(blank=True)
 
-    is_deleted = models.BooleanField(default=False)
     revision = models.PositiveBigIntegerField(default=1)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -26,12 +24,11 @@ class Contact(models.Model):
         # have no source_id, so they get a random but permanent UID.
         if not self.uid:
             self.uid = uuid.uuid4().hex
+        # Every change of an existing contact gets a new revision (= ETag),
+        # no matter whether it comes from upsert_contact, the admin or a shell.
+        if self.pk:
+            self.revision += 1
         super().save(*args, **kwargs)
-
-    def touch(self):
-        self.revision += 1
-        self.updated_at = timezone.now()
-        self.save(update_fields=["revision", "updated_at"])
 
     @property
     def etag(self):

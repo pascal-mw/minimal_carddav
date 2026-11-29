@@ -36,25 +36,14 @@ def upsert_contact(
                 setattr(obj, field, val)
                 changed = True
 
-        if obj.is_deleted:
-            obj.is_deleted = False
-            changed = True
-
         if changed:
-            obj.revision += 1
             obj.save()
 
     return obj
 
 
-@transaction.atomic
-def delete_contact(source_id: str):
-    uid = make_uid(source_id)
-    try:
-        obj = Contact.objects.get(uid=uid)
-        obj.is_deleted = True
-        obj.revision += 1
-        obj.save()
-        return True
-    except Contact.DoesNotExist:
-        return False
+def delete_contact(source_id: str) -> bool:
+    """Delete a contact. Clients drop it on their next sync because it is
+    no longer listed in the address book."""
+    deleted, _ = Contact.objects.filter(uid=make_uid(source_id)).delete()
+    return bool(deleted)
