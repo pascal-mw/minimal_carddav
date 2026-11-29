@@ -2,9 +2,11 @@ from django.http import HttpResponse, HttpResponseRedirect
 from django.views.decorators.csrf import csrf_exempt
 from .models import Contact
 from django.utils.html import escape
+from .auth import basic_auth_required
 
 
 @csrf_exempt
+@basic_auth_required
 def root(request):
     if request.method == "PROPFIND":
         xml = """<?xml version="1.0" encoding="utf-8"?>
@@ -29,6 +31,7 @@ def root(request):
 
 
 @csrf_exempt
+@basic_auth_required
 def principal(request):
     if request.method != "PROPFIND":
         return HttpResponse(status=405)
@@ -57,6 +60,7 @@ def principal(request):
 
 
 @csrf_exempt
+@basic_auth_required
 def addressbook(request):
     if request.method not in ("PROPFIND", "REPORT"):
         return HttpResponse(status=405)
@@ -122,6 +126,7 @@ def addressbook(request):
 
 
 @csrf_exempt
+@basic_auth_required
 def contact_vcf(request, uid):
     if request.method != "GET":
         return HttpResponse(status=405)

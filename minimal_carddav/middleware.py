@@ -1,35 +1,24 @@
-import base64
-from django.contrib.auth import authenticate
-from django.http import HttpResponse
+import warnings
 
 
 class DjangoBasicAuthMiddleware:
+    """Deprecated no-op kept for backwards compatibility.
+
+    Authentication used to be enforced by this middleware for *every* request
+    of the host project (including /admin/ and all other apps). It is now done
+    per CardDAV view by ``minimal_carddav.auth.basic_auth_required``, so this
+    middleware does nothing and can be removed from ``MIDDLEWARE``.
+    """
+
     def __init__(self, get_response):
+        warnings.warn(
+            "minimal_carddav.middleware.DjangoBasicAuthMiddleware is deprecated "
+            "and does nothing; CardDAV views now authenticate themselves. "
+            "Remove it from MIDDLEWARE.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.get_response = get_response
 
     def __call__(self, request):
-
-        auth = request.META.get("HTTP_AUTHORIZATION")
-
-        if not auth or not auth.startswith("Basic "):
-            return self.unauthorized()
-
-        try:
-            encoded = auth.split(" ")[1]
-            decoded = base64.b64decode(encoded).decode("utf-8")
-            username, password = decoded.split(":", 1)
-        except Exception:
-            return self.unauthorized()
-
-        user = authenticate(username=username, password=password)
-
-        if user is None or not user.is_active:
-            return self.unauthorized()
-
-        request.user = user
         return self.get_response(request)
-
-    def unauthorized(self):
-        resp = HttpResponse("Unauthorized", status=401)
-        resp["WWW-Authenticate"] = 'Basic realm="CardDAV"'
-        return resp

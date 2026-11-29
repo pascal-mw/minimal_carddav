@@ -45,19 +45,7 @@ INSTALLED_APPS = [
 ]
 ```
 
-**3. Add middleware to `settings.py`:**
-
-The BasicAuth middleware must come after Django's `SecurityMiddleware` but before everything else. It protects all CardDAV endpoints.
-
-```python
-MIDDLEWARE = [
-    "django.middleware.security.SecurityMiddleware",
-    "minimal_carddav.middleware.DjangoBasicAuthMiddleware",  # ← add here
-    ...
-]
-```
-
-**4. Include URLs in your project's `urls.py`:**
+**3. Include URLs in your project's `urls.py`:**
 
 ```python
 from django.urls import path, include
@@ -69,17 +57,40 @@ urlpatterns = [
 ]
 ```
 
-**5. Run migrations:**
+**4. Run migrations:**
 
 ```bash
 python manage.py migrate
 ```
 
-**6. Create a Django user for CardDAV authentication:**
+**5. Create a dedicated Django user for CardDAV authentication:**
+
+Do **not** use a superuser account — its password ends up on every phone. Create a
+plain user and grant it only the permission to read contacts:
 
 ```bash
-python manage.py createsuperuser
+python manage.py shell -c "
+from django.contrib.auth.models import Permission, User
+u = User.objects.create_user('carddav', password='<long random password>')
+u.user_permissions.add(Permission.objects.get(codename='view_contact'))
+"
 ```
+
+Only active users with the permission `minimal_carddav.view_contact` (or superusers)
+can read the address book. Authenticated users without it get `403 Forbidden`.
+You can require a different permission via `settings.py`:
+
+```python
+MINIMAL_CARDDAV_PERMISSION = "myapp.can_sync_phonebook"
+```
+
+> **Upgrading:** Earlier versions required `minimal_carddav.middleware.DjangoBasicAuthMiddleware`
+> in `MIDDLEWARE`, which put Basic Auth in front of the *entire* project. Authentication is now
+> done by the CardDAV views themselves; the middleware is a deprecated no-op — remove it.
+> The app now ships its own initial migration `0001_initial.py`. If you generated one yourself
+> with `makemigrations`, it has the same name and is already marked as applied — simply let the
+> shipped file replace yours. If you have any further self-generated migrations in
+> `minimal_carddav/migrations/`, remove them and run `python manage.py migrate minimal_carddav`.
 
 ---
 
@@ -216,10 +227,13 @@ DAVx⁵ is the standard CardDAV client for Android and available on [F-Droid](ht
 
 ## Security notes
 
-- All CardDAV endpoints require HTTP Basic Auth
+- All CardDAV endpoints (including `/.well-known/carddav`) require HTTP Basic Auth **and** the
+  permission `minimal_carddav.view_contact`; the rest of your project is not affected
 - Use HTTPS in production — Basic Auth over plain HTTP sends credentials in base64 (not encrypted)
-- The middleware blocks all requests without valid credentials, including `/.well-known/carddav`
+- Use a dedicated low-privilege account for devices, never a superuser
 - Clients are read-only by design: PUT, DELETE, and MKCOL are not implemented
+- All vCard values are escaped (RFC 6350), so data from imports cannot inject extra vCard
+  properties such as additional phone numbers or URLs
 
 ---
 
@@ -267,6 +281,15 @@ def sync_to_carddav():
     # delete contacts for deactivated employees
     for emp in Employee.objects.filter(active=False):
         delete_contact(f"employee_{emp.pk}")
+```
+
+---
+
+## Running the tests
+
+```bash
+pip install "django>=4.2"
+python runtests.py
 ```
 
 ---
